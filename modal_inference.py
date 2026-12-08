@@ -1,5 +1,9 @@
 
+import os
+import secrets
+
 import modal
+from fastapi import Header, HTTPException
 from fastapi import FastAPI
 
 # Create the Modal application
@@ -38,7 +42,21 @@ def fastapi_app():
         }
 
     @api.post("/predict")
-    def predict(payload: PredictionInput):
+    def predict(
+        payload: PredictionInput,
+        x_benchmark_key: str | None = Header(default=None),
+    ):
+        benchmark_key = os.getenv("BENCHMARK_API_KEY", "")
+        if not benchmark_key:
+            raise HTTPException(
+                status_code=503,
+                detail="Inference endpoint is disabled. Configure BENCHMARK_API_KEY.",
+            )
+        if not x_benchmark_key or not secrets.compare_digest(x_benchmark_key, benchmark_key):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid benchmark API key.",
+            )
         features = [
             payload.sepal_length,
             payload.sepal_width,

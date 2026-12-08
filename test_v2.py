@@ -89,9 +89,31 @@ def test_benchmark_key_validation():
         app_main.execute_runtime_benchmark = original_executor
 
 
+def test_sensitive_routes_require_benchmark_key():
+    original_key = app_main.BENCHMARK_API_KEY
+    try:
+        app_main.BENCHMARK_API_KEY = ""
+        protected_calls = (
+            lambda: app_main.metrics(),
+            lambda: app_main.metrics_reset(),
+            lambda: app_main.experiments_v2(),
+            lambda: app_main.experiment_v2("missing"),
+            lambda: app_main.export_v2("missing", "json"),
+        )
+        for call in protected_calls:
+            try:
+                call()
+                raise AssertionError("Missing server key should protect sensitive routes")
+            except HTTPException as exc:
+                assert exc.status_code == 503
+    finally:
+        app_main.BENCHMARK_API_KEY = original_key
+
+
 if __name__ == "__main__":
     test_workload_reproducibility()
     test_percentile_and_summary()
     test_baseline_strategy_and_request_validation()
     test_benchmark_key_validation()
+    test_sensitive_routes_require_benchmark_key()
     print("V2 local unit checks passed.")

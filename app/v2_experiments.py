@@ -75,7 +75,7 @@ def execute_runtime_benchmark(
         except Exception as exc:
             result = {}
             success = False
-            error = f"{type(exc).__name__}: {exc}"
+            error = type(exc).__name__
         latency = round((perf_counter() - started) * 1000.0, 3)
         completed = perf_counter()
         return {
@@ -143,7 +143,13 @@ def load_experiments() -> list[dict]:
         return []
     try:
         parsed = json.loads(EXP_FILE.read_text(encoding="utf-8"))
-        return parsed if isinstance(parsed, list) else []
+        experiments = parsed if isinstance(parsed, list) else []
+        for experiment in experiments:
+            for row in experiment.get("requests", []):
+                error = row.get("error")
+                if error:
+                    row["error"] = str(error).split(":", 1)[0]
+        return experiments
     except json.JSONDecodeError:
         return []
 

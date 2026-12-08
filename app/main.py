@@ -598,8 +598,10 @@ def orchestrate_predict(payload: HybridInferenceRequest):
 # --------------------------------------------------
 
 @app.get("/metrics")
-def metrics():
-
+def metrics(
+    x_benchmark_key: str | None = Header(default=None),
+):
+    verify_benchmark_key(x_benchmark_key)
     return snapshot()
 
 
@@ -608,8 +610,10 @@ def metrics():
 # --------------------------------------------------
 
 @app.post("/metrics/reset")
-def metrics_reset():
-
+def metrics_reset(
+    x_benchmark_key: str | None = Header(default=None),
+):
+    verify_benchmark_key(x_benchmark_key)
     reset()
 
     return {
@@ -810,9 +814,25 @@ async function loadOverview(){
  <div><span class="muted">API version</span><div class="metric">2.0</div></div>`;
 }
 async function loadHistory(){
- const data=await (await fetch('/api/v2/experiments')).json();
+ const key=$('#benchmark-key').value.trim();
+ const response=await fetch('/api/v2/experiments',{headers:key?{'X-Benchmark-Key':key}:{}})
+ if(!response.ok){
+  $('#history').textContent='Enter the benchmark API key to view experiment history.';
+  return;
+ }
+ const data=await response.json();
  if(!data.experiments.length){$('#history').textContent='No saved experiments.';return;}
- $('#history').innerHTML='<table><thead><tr><th>ID</th><th>Timestamp</th><th>Category</th><th>Status</th><th>Export</th></tr></thead><tbody>'+data.experiments.slice(-10).reverse().map(e=>`<tr><td>${e.experiment_id.slice(0,8)}</td><td>${new Date(e.timestamp_utc).toLocaleString()}</td><td>${e.workload.category}</td><td>${e.status}</td><td><a href="/api/v2/experiments/${e.experiment_id}/export/json">JSON</a> | <a href="/api/v2/experiments/${e.experiment_id}/export/csv">CSV</a></td></tr>`).join('')+'</tbody></table>';
+ $('#history').innerHTML='<table><thead><tr><th>ID</th><th>Timestamp</th><th>Category</th><th>Status</th><th>Export</th></tr></thead><tbody>'+data.experiments.slice(-10).reverse().map(e=>`<tr><td>${e.experiment_id.slice(0,8)}</td><td>${new Date(e.timestamp_utc).toLocaleString()}</td><td>${e.workload.category}</td><td>${e.status}</td><td><button type="button" onclick="downloadExperiment('${e.experiment_id}','json')">JSON</button> | <button type="button" onclick="downloadExperiment('${e.experiment_id}','csv')">CSV</button></td></tr>`).join('')+'</tbody></table>';
+}
+async function downloadExperiment(experimentId,format){
+ const key=$('#benchmark-key').value.trim();
+ const response=await fetch(`/api/v2/experiments/${experimentId}/export/${format}`,{headers:key?{'X-Benchmark-Key':key}:{}})
+ if(!response.ok){$('#status').textContent='Enter the benchmark API key to export this experiment.';$('#status').className='error';return;}
+ const blob=await response.blob();
+ const url=URL.createObjectURL(blob);
+ const link=document.createElement('a');
+ link.href=url;link.download=`${experimentId}.${format}`;link.click();
+ URL.revokeObjectURL(url);
 }
 $('#run').onclick=async()=>{
  const button=$('#run');button.disabled=true;$('#status').textContent='Generating workload and running benchmark...';$('#status').className='muted';
@@ -950,12 +970,19 @@ def benchmark_v2(
 
 
 @app.get("/api/v2/experiments")
-def experiments_v2():
+def experiments_v2(
+    x_benchmark_key: str | None = Header(default=None),
+):
+    verify_benchmark_key(x_benchmark_key)
     return {"experiments": load_experiments(), "count": len(load_experiments())}
 
 
 @app.get("/api/v2/experiments/{experiment_id}")
-def experiment_v2(experiment_id: str):
+def experiment_v2(
+    experiment_id: str,
+    x_benchmark_key: str | None = Header(default=None),
+):
+    verify_benchmark_key(x_benchmark_key)
     experiment = next(
         (item for item in load_experiments() if item["experiment_id"] == experiment_id),
         None,
@@ -966,7 +993,12 @@ def experiment_v2(experiment_id: str):
 
 
 @app.get("/api/v2/experiments/{experiment_id}/export/{format}")
-def export_v2(experiment_id: str, format: str):
+def export_v2(
+    experiment_id: str,
+    format: str,
+    x_benchmark_key: str | None = Header(default=None),
+):
+    verify_benchmark_key(x_benchmark_key)
     if format not in {"json", "csv"}:
         raise HTTPException(status_code=400, detail="Format must be json or csv")
     try:
