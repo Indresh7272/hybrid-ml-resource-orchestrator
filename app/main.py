@@ -15,12 +15,16 @@ from app.schemas import (
     BenchmarkInferenceRequest
 )
 
-from app.orchestrator import choose_runtime
+from app.orchestrator import choose_runtime, _get_model
 from app.model_service import predict_iris
 from app.metrics import record, record_actual, snapshot, reset
 from app.phase7_policy import choose_measured_runtime
 from app.phase7f_policy import Phase7FRequest, choose_phase7f_runtime
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.openapi.docs import get_swagger_ui_html
+from app.schemas import V2BenchmarkRequest
+from app.v2_workload import WorkloadProfileRequest, generate_workload, PROFILES
+from app.v2_experiments import execute_runtime_benchmark, load_experiments, export_experiment
 # --------------------------------------------------
 # FastAPI application
 # --------------------------------------------------
@@ -28,7 +32,8 @@ from fastapi.responses import HTMLResponse
 app = FastAPI(
     title="Hybrid ML Resource Orchestrator",
     description="Hybrid serverless and containerized ML orchestration",
-    version="0.5.0",
+    version="2.0.0",
+    docs_url=None,
 )
 
 
@@ -96,6 +101,19 @@ def call_modal_inference(payload: PredictionInput) -> dict:
     )
 
     return prediction_result
+
+
+def verify_benchmark_key(supplied_key: str | None) -> None:
+    if not BENCHMARK_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Benchmark endpoint is disabled. Configure BENCHMARK_API_KEY.",
+        )
+    if not supplied_key or not secrets.compare_digest(supplied_key, BENCHMARK_API_KEY):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid benchmark API key.",
+        )
 
 
 # --------------------------------------------------
@@ -219,6 +237,7 @@ def homepage():
             <strong>HYBRID ML ORCHESTRATOR</strong>
             <div>
                 <a href="/">Home</a>
+                <a href="/dashboard">Dashboard</a>
                 <a href="/docs">API Docs</a>
                 <a href="/redoc">ReDoc</a>
                 <a href="/health">Health</a>
@@ -289,8 +308,30 @@ def homepage():
 def health():
     return {
         "status": "ok",
-        "phase": "hybrid execution integration"
+        "phase": "version 2",
+        "version": "2.0.0",
+        "runtime_options": ["container", "serverless"],
+        "selection_strategies": ["baseline", "machine_learning", "evidence"],
+        "modal_integration_configured": bool(os.getenv("MODAL_TOKEN_ID") or os.getenv("MODAL_TOKEN_SECRET")),
     }
+
+
+@app.get("/docs", include_in_schema=False, response_class=HTMLResponse)
+def custom_swagger_ui():
+    swagger_response = get_swagger_ui_html(
+        openapi_url=app.openapi_url,
+        title=f"{app.title} - Swagger UI",
+    )
+    html = swagger_response.body.decode("utf-8")
+    dashboard_link = """
+    <div style="padding: 10px 24px; background: #14354d; text-align: right;">
+      <a href="/dashboard" style="color: white; font: bold 14px Arial, sans-serif; text-decoration: none;">
+        Open Dashboard
+      </a>
+    </div>
+    """
+    html = html.replace("<body>", f"<body>{dashboard_link}", 1)
+    return HTMLResponse(content=html)
 
 # --------------------------------------------------
 # Direct container prediction endpoint
@@ -580,21 +621,7 @@ def benchmark_predict(
     payload: BenchmarkInferenceRequest,
     x_benchmark_key: str | None = Header(default=None)
 ):
-    # Keep this endpoint protected from unauthorized requests.
-    if not BENCHMARK_API_KEY:
-        raise HTTPException(
-            status_code=503,
-            detail="Benchmark endpoint is disabled. Configure BENCHMARK_API_KEY."
-        )
-
-    if (
-        not x_benchmark_key
-        or not secrets.compare_digest(x_benchmark_key, BENCHMARK_API_KEY)
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid benchmark API key."
-        )
+    verify_benchmark_key(x_benchmark_key)
 
     # Get the ML model's recommendation separately from the forced runtime.
     recommendation = choose_runtime(payload.workload)
@@ -720,4 +747,271 @@ def orchestrate_adaptive(payload: Phase7FRequest):
         },
 
         "execution_performed": False
+    }
+
+
+# --------------------------------------------------
+# Version 2 API and dashboard
+# --------------------------------------------------
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard():
+    return """
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Hybrid ML Orchestrator - V2</title>
+  <style>
+    :root{--navy:#14354d;--teal:#159d91;--bg:#f4f8fb;--line:#d8e2e9}
+    *{box-sizing:border-box}body{margin:0;font:14px/1.5 Arial,sans-serif;color:#14354d;background:var(--bg)}
+    nav{background:var(--navy);color:white;padding:16px 6%;display:flex;justify-content:space-between}
+    nav a{color:white;text-decoration:none}.shell{max-width:1180px;margin:auto;padding:28px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+    .panel{background:white;border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+    label{display:block;font-weight:bold;margin-top:10px}select,input{width:100%;padding:9px;margin-top:5px;border:1px solid #bccbd6;border-radius:6px}
+    button{border:0;border-radius:6px;padding:10px 14px;background:var(--teal);color:white;font-weight:bold;cursor:pointer;margin-top:14px}
+    button:disabled{opacity:.55}.metric{font-size:24px;font-weight:bold}.muted{color:#647786}
+    table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid var(--line);text-align:left}
+    #status{min-height:22px}.error{color:#a12626}.chart{height:22px;background:#dfeaed;border-radius:5px;overflow:hidden}.bar{height:100%;background:var(--teal)}
+  </style>
+</head>
+<body>
+<nav><strong>HYBRID ML ORCHESTRATOR V2</strong><a href="/docs">API Documentation</a></nav>
+<main class="shell">
+  <section class="panel"><h1>Overview</h1><p class="muted">Controlled workload profiling, runtime recommendations, benchmark execution and reproducible experiment exports.</p>
+    <div class="grid" id="overview"></div>
+  </section>
+  <section class="panel">
+    <h2>Workload and benchmark</h2>
+    <div class="grid">
+      <div><label>Workload category<select id="category"><option>bursty</option><option selected>steady</option><option>sustained</option><option>batch</option></select></label></div>
+      <div><label>Requests per runtime<input id="requests" type="number" value="10" min="1" max="1000"></label></div>
+      <div><label>Concurrency<input id="concurrency" type="number" value="1" min="1" max="100"></label></div>
+      <div><label>Repetitions<input id="repetitions" type="number" value="1" min="1" max="20"></label></div>
+      <div><label>SLO threshold (ms)<input id="slo" type="number" value="500" min="1"></label></div>
+      <div><label>Selection strategy<select id="strategy"><option value="baseline">Baseline</option><option value="machine_learning">Machine learning</option><option value="evidence">Evidence</option></select></label></div>
+      <div><label>Benchmark API key<input id="benchmark-key" type="password" autocomplete="off" placeholder="Required; not saved"></label></div>
+    </div>
+    <button id="run">Generate workload and run benchmark</button>
+    <p id="status" class="muted"></p>
+  </section>
+  <section class="panel"><h2>Runtime recommendation</h2><div id="recommendation" class="muted">No recommendation generated.</div></section>
+  <section class="panel"><h2>Benchmark results</h2><div id="results" class="muted">No completed benchmark.</div></section>
+  <section class="panel"><h2>Experiment history</h2><div id="history" class="muted">Loading...</div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+async function loadOverview(){
+ const h=await (await fetch('/health')).json();
+ $('#overview').innerHTML=`<div><span class="muted">System status</span><div class="metric">${h.status}</div></div>
+ <div><span class="muted">Runtime options</span><div class="metric">2</div></div>
+ <div><span class="muted">Selection strategies</span><div class="metric">3</div></div>
+ <div><span class="muted">API version</span><div class="metric">2.0</div></div>`;
+}
+async function loadHistory(){
+ const data=await (await fetch('/api/v2/experiments')).json();
+ if(!data.experiments.length){$('#history').textContent='No saved experiments.';return;}
+ $('#history').innerHTML='<table><thead><tr><th>ID</th><th>Timestamp</th><th>Category</th><th>Status</th><th>Export</th></tr></thead><tbody>'+data.experiments.slice(-10).reverse().map(e=>`<tr><td>${e.experiment_id.slice(0,8)}</td><td>${new Date(e.timestamp_utc).toLocaleString()}</td><td>${e.workload.category}</td><td>${e.status}</td><td><a href="/api/v2/experiments/${e.experiment_id}/export/json">JSON</a> | <a href="/api/v2/experiments/${e.experiment_id}/export/csv">CSV</a></td></tr>`).join('')+'</tbody></table>';
+}
+$('#run').onclick=async()=>{
+ const button=$('#run');button.disabled=true;$('#status').textContent='Generating workload and running benchmark...';$('#status').className='muted';
+ const payload={workload_category:$('#category').value,request_count:+$('#requests').value,concurrency:+$('#concurrency').value,repetitions:+$('#repetitions').value,seed:42,slo_threshold_ms:+$('#slo').value,strategy:$('#strategy').value};
+ try{
+  const work=await (await fetch('/api/v2/workloads/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:payload.workload_category,request_count:payload.request_count,concurrency:payload.concurrency,seed:payload.seed,slo_threshold_ms:payload.slo_threshold_ms})})).json();
+  const response=await fetch('/api/v2/benchmark',{method:'POST',headers:{'Content-Type':'application/json','X-Benchmark-Key':$('#benchmark-key').value.trim()},body:JSON.stringify(payload)});
+  const data=await response.json();if(!response.ok)throw new Error(data.detail||'Benchmark failed');
+  const r=data.selection_strategy;$('#recommendation').innerHTML=`<b>${r.selected_runtime}</b><br><span class="muted">${r.strategy}: ${r.reason}</span><br>Benchmark status: ${data.status}<br><span class="muted">The benchmark executed both runtimes; this recommendation did not route or select the benchmark requests.</span>`;
+  $('#results').innerHTML='<table><thead><tr><th>Runtime</th><th>Mean ms</th><th>Median ms</th><th>P95 ms</th><th>Throughput/s</th><th>SLO violations</th><th>Success</th></tr></thead><tbody>'+Object.entries(data.results).map(([name,v])=>`<tr><td>${name}</td><td>${v.mean_latency_ms??'—'}</td><td>${v.median_latency_ms??'—'}</td><td>${v.p95_latency_ms??'—'}</td><td>${v.throughput_requests_per_second}</td><td>${v.slo_violation_count} (${v.slo_violation_pct}%)</td><td>${v.successful_requests}/${v.request_count}</td></tr>`).join('')+'</tbody></table>';
+  $('#status').textContent=`Experiment ${data.experiment_id} completed`;
+  await loadHistory();
+ }catch(e){$('#status').textContent=e.message;$('#status').className='error'}finally{button.disabled=false}
+};
+loadOverview();loadHistory();
+</script>
+</body></html>
+"""
+
+
+@app.get("/api/v2/workloads")
+def list_workloads():
+    return {"profiles": [
+        {"category": category, "parameters": values}
+        for category, values in PROFILES.items()
+    ]}
+
+
+@app.post("/api/v2/workloads/generate")
+def generate_profile(request: WorkloadProfileRequest):
+    return generate_workload(request)
+
+
+@app.post("/api/v2/recommend")
+def recommend_v2(payload: V2BenchmarkRequest):
+    profile = generate_workload(WorkloadProfileRequest(
+        category=payload.workload_category,
+        request_count=payload.request_count,
+        concurrency=payload.concurrency,
+        seed=payload.seed,
+        slo_threshold_ms=payload.slo_threshold_ms,
+    ))
+    from app.schemas import WorkloadState
+    state = WorkloadState(**profile["workload"])
+    if payload.strategy == "machine_learning":
+        decision = choose_runtime(state)
+        return {
+            "selected_runtime": decision["selected_runtime"],
+            "strategy": "machine_learning",
+            "reason": decision["explanation"],
+            "details": decision,
+            "execution_performed": False,
+        }
+    if payload.strategy == "evidence":
+        decision = choose_measured_runtime(state)
+        return {
+            "selected_runtime": decision["selected_runtime"],
+            "strategy": "evidence",
+            "reason": "Lowest measured SLO violation rate, then median and P95 latency.",
+            "details": decision,
+            "execution_performed": False,
+        }
+    projected_growth = state.predicted_rate_per_min / max(state.request_rate_per_min, 1.0)
+    reasons = []
+    if state.workload_type in {"sustained", "batch"}:
+        reasons.append(f"workload type is {state.workload_type}")
+    if state.predicted_rate_per_min >= 600:
+        reasons.append("predicted request rate is high")
+    if state.cpu_utilization_pct >= 70:
+        reasons.append("CPU utilization is high")
+    if state.p95_latency_ms >= 400:
+        reasons.append("P95 latency is approaching/exceeding the example SLO")
+    if projected_growth >= 3:
+        reasons.append("predicted demand is growing rapidly")
+    selected_runtime = "container" if reasons else "serverless"
+    reason = "; ".join(reasons) if reasons else "low/moderate demand; serverless is selected by the transparent baseline"
+    decision = {
+        "selected_runtime": selected_runtime,
+        "policy": "rule_based_baseline",
+        "explanation": reason,
+        "projected_growth_ratio": round(projected_growth, 3),
+    }
+    return {
+        "selected_runtime": decision["selected_runtime"],
+        "strategy": "baseline",
+        "reason": reason,
+        "details": decision,
+        "execution_performed": False,
+    }
+
+
+@app.post("/api/v2/benchmark")
+def benchmark_v2(
+    payload: V2BenchmarkRequest,
+    x_benchmark_key: str | None = Header(default=None),
+):
+    verify_benchmark_key(x_benchmark_key)
+    profile = generate_workload(WorkloadProfileRequest(
+        category=payload.workload_category,
+        request_count=payload.request_count,
+        concurrency=payload.concurrency,
+        seed=payload.seed,
+        slo_threshold_ms=payload.slo_threshold_ms,
+    ))
+    recommendation = recommend_v2(payload)
+    prediction_payload = PredictionInput(
+        sepal_length=5.1,
+        sepal_width=3.5,
+        petal_length=1.4,
+        petal_width=0.2,
+    )
+
+    def execute(runtime: str) -> dict:
+        if runtime == "container":
+            return predict_iris([
+                prediction_payload.sepal_length,
+                prediction_payload.sepal_width,
+                prediction_payload.petal_length,
+                prediction_payload.petal_width,
+            ])
+        return call_modal_inference(prediction_payload)
+
+    experiment = execute_runtime_benchmark(
+        workload_config=profile,
+        runtimes=["container", "serverless"],
+        request_count=payload.request_count,
+        concurrency=payload.concurrency,
+        repetitions=payload.repetitions,
+        slo_threshold_ms=payload.slo_threshold_ms,
+        recommendation=recommendation,
+        executor=execute,
+    )
+    experiment["status"] = "completed"
+    return experiment
+
+
+@app.get("/api/v2/experiments")
+def experiments_v2():
+    return {"experiments": load_experiments(), "count": len(load_experiments())}
+
+
+@app.get("/api/v2/experiments/{experiment_id}")
+def experiment_v2(experiment_id: str):
+    experiment = next(
+        (item for item in load_experiments() if item["experiment_id"] == experiment_id),
+        None,
+    )
+    if experiment is None:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return experiment
+
+
+@app.get("/api/v2/experiments/{experiment_id}/export/{format}")
+def export_v2(experiment_id: str, format: str):
+    if format not in {"json", "csv"}:
+        raise HTTPException(status_code=400, detail="Format must be json or csv")
+    try:
+        path, media_type = export_experiment(experiment_id, format)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return FileResponse(path, media_type=media_type, filename=path.name)
+
+
+@app.get("/api/v2/model")
+def model_v2():
+    model = _get_model()
+    if model is None:
+        return {
+            "artifact_available": False,
+            "model": None,
+            "feature_importance": [],
+            "note": "No runtime_policy.joblib artifact is available; recommendations fall back to the baseline.",
+        }
+    classifier = getattr(model, "named_steps", {}).get("classifier")
+    preprocessor = getattr(model, "named_steps", {}).get("preprocessor")
+    feature_names = [
+        "request_rate_per_min",
+        "predicted_rate_per_min",
+        "cpu_utilization_pct",
+        "memory_utilization_pct",
+        "p95_latency_ms",
+        "cold_start_rate_pct",
+        "workload_type",
+    ]
+    importance = []
+    if classifier is not None and hasattr(classifier, "feature_importances_"):
+        try:
+            names = list(preprocessor.get_feature_names_out(feature_names))
+        except Exception:
+            names = feature_names
+        values = classifier.feature_importances_
+        importance = [
+            {"feature": str(name).replace("numeric__", "").replace("categorical__", ""), "importance": round(float(value), 6)}
+            for name, value in zip(names, values)
+        ]
+        importance.sort(key=lambda item: item["importance"], reverse=True)
+    return {
+        "artifact_available": True,
+        "model": "random_forest_synthetic_proxy",
+        "feature_importance": importance,
+        "warning": "Feature importance describes model behavior on synthetic proxy labels, not causal cloud-runtime effects.",
     }

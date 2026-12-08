@@ -26,3 +26,13 @@ class BenchmarkInferenceRequest(BaseModel):
     workload: WorkloadState
     prediction: PredictionInput
     execution_runtime: Literal["container", "serverless"]
+
+
+class V2BenchmarkRequest(BaseModel):
+    workload_category: Literal["bursty", "steady", "sustained", "batch"] = "steady"
+    request_count: int = Field(default=10, ge=1, le=1000)
+    concurrency: int = Field(default=1, ge=1, le=100)
+    repetitions: int = Field(default=1, ge=1, le=20)
+    seed: int = Field(default=42, ge=0, le=2147483647)
+    slo_threshold_ms: float = Field(default=500.0, gt=0, le=60000)
+    strategy: Literal["baseline", "machine_learning", "evidence"] = "baseline"

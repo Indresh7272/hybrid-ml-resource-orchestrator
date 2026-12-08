@@ -1,5 +1,19 @@
 # AI-Driven Resource Orchestration for Hybrid Serverless and Containerized Machine Learning Services
 
+## Version 2
+
+Version 2 adds a reproducible workload and benchmark layer while preserving the existing FastAPI, Iris inference, Random Forest/rule policy, Modal integration, and Phase 7 policy endpoints.
+
+- Open the dashboard at `/dashboard`.
+- Generate profiles with `POST /api/v2/workloads/generate`.
+- Compare recommendations with `POST /api/v2/recommend`.
+- Execute controlled benchmarks with `POST /api/v2/benchmark` using `BENCHMARK_API_KEY` in the `X-Benchmark-Key` header.
+- Inspect history at `GET /api/v2/experiments`.
+- Export experiment JSON or CSV from `/api/v2/experiments/{experiment_id}/export/{json|csv}`.
+- Inspect model availability and feature importance at `GET /api/v2/model`.
+
+V2 is limited to the existing container and serverless runtimes. Workload CPU and memory values are simulated descriptors; they do not generate host stress. The runtime-policy artifact is available, but model accuracy and feature importance are based on the existing synthetic-proxy setup and must not be interpreted as measured cloud optimization.
+
 **Repository status:** Research prototype / M.Tech project implementation  
 **Application:** FastAPI  
 **Container-hosted API:** Render  
@@ -100,7 +114,7 @@ Set runtime environment variables in the current PowerShell session as required:
 $env:MODAL_ENVIRONMENT = "main"
 # Configure MODAL_TOKEN_ID and MODAL_TOKEN_SECRET through a secure secret store
 # or local environment variables. Do not put tokens in source control.
-# BENCHMARK_API_KEY is only required to call POST /benchmark/predict.
+# Set BENCHMARK_API_KEY to enable POST /benchmark/predict and POST /api/v2/benchmark.
 ```
 
 Start the API locally:
@@ -166,7 +180,7 @@ After authenticating the Modal CLI and ensuring the `app/` source is available:
 modal deploy .\modal_inference.py
 ```
 
-The Render API invokes `predict_iris_remote` through `modal.Function.from_name(...)` using `MODAL_ENVIRONMENT` (default `main`). Configure `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, and `MODAL_ENVIRONMENT` in Render's Environment settings. Configure `BENCHMARK_API_KEY` separately to protect the benchmark endpoint. Never commit credential values, `.modal.toml`, or local `.env` files.
+The Render API invokes `predict_iris_remote` through `modal.Function.from_name(...)` using `MODAL_ENVIRONMENT` (default `main`). Configure `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, and `MODAL_ENVIRONMENT` in Render's Environment settings. Configure `BENCHMARK_API_KEY` separately to protect both benchmark endpoints. The V2 dashboard asks for the key at benchmark time and does not store it. Never commit credential values, `.modal.toml`, or local `.env` files.
 
 ## 8. Render deployment
 
@@ -216,9 +230,10 @@ Before a public or production deployment:
 1. Protect `/metrics` and especially `/metrics/reset` with authentication or restrict them to internal access. In the inspected source, these routes have no authentication.
 2. Review whether the Modal ASGI `/predict` web endpoint should be public. The separate Render-to-Modal SDK invocation uses Modal credentials, but the ASGI route itself has no application-level authentication in this source.
 3. Keep `/benchmark/predict` protected by `BENCHMARK_API_KEY`; use a high-entropy secret and rotate it if exposed.
-4. Do not commit `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `BENCHMARK_API_KEY`, `.modal.toml`, `.env`, or local credential files.
-5. Metrics are stored in process memory and can reset on restart/redeploy; they are not a persistent observability database.
-6. Add rate limiting, structured logs, persistent monitoring, and explicit request-size/time limits before production use.
+4. Keep `/api/v2/benchmark` protected by the same `BENCHMARK_API_KEY`; the dashboard transmits it in the `X-Benchmark-Key` header.
+5. Do not commit `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `BENCHMARK_API_KEY`, `.modal.toml`, `.env`, or local credential files.
+6. Metrics are stored in process memory and can reset on restart/redeploy; they are not a persistent observability database.
+7. Add rate limiting, structured logs, persistent monitoring, and explicit request-size/time limits before production use.
 
 ## 12. Current project status
 
